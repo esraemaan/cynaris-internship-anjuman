@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LearnLoop EdTech — Anti-Skip Video Progress Live Demo</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 24px; }
+    .container { max-width: 820px; margin: 0 auto; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 20px; margin-bottom: 18px; }
+    h1 { color: #38bdf8; margin-top: 0; font-size: 1.5rem; }
+    .badge { display: inline-block; background: #16a34a; color: #fff; padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+    .bar-bg { width: 100%; height: 14px; background: #334155; border-radius: 7px; overflow: hidden; margin: 12px 0; }
+    .bar-fill { height: 100%; width: 0%; background: #38bdf8; transition: width 0.3s; }
+    .btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+    button { border: none; border-radius: 6px; padding: 10px 14px; font-weight: 600; cursor: pointer; font-size: 0.9rem; }
+    .btn-play { background: #0284c7; color: #fff; }
+    .btn-cheat { background: #dc2626; color: #fff; }
+    .btn-replay { background: #d97706; color: #fff; }
+    .btn-reset { background: #475569; color: #fff; }
+    .btn-cert { background: #16a34a; color: #fff; opacity: 0.45; cursor: not-allowed; }
+    .btn-cert.unlocked { opacity: 1; cursor: pointer; }
+    .log { background: #020617; border-radius: 8px; padding: 12px; font-family: monospace; font-size: 0.85rem; max-height: 220px; overflow-y: auto; line-height: 1.5; }
+    .ok { color: #4ade80; }
+    .err { color: #f87171; }
+    .info { color: #94a3b8; }
+    a { color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <span class="badge">Week 4 Live Interactive Demo</span>
+      <h1>LearnLoop EdTech — Server-Side Video Progress (No Skip Cheat)</h1>
+      <p>Simulates <code>POST /api/v1/lessons/vid-101/progress</code> enforcing the 15s heartbeat window, replay deduplication, and 90% completion gate.</p>
+      <p><strong>Lesson Duration:</strong> 30s &nbsp;|&nbsp; <strong>Verified Watched:</strong> <span id="watched">0</span>s / 30s (<span id="pct">0</span>%) &nbsp;|&nbsp; <strong>Status:</strong> <span id="status">In Progress</span></p>
+      <div class="bar-bg"><div id="bar" class="bar-fill"></div></div>
+      <div class="btns">
+        <button class="btn-play" onclick="sendHeartbeat(10)">▶ Valid Heartbeat (+10s)</button>
+        <button class="btn-cheat" onclick="attemptSkip()">⚡ Try Skip Cheat (Jump to 29s)</button>
+        <button class="btn-replay" onclick="attemptReplay()">🔁 Try Replay Cheat (0–8s)</button>
+        <button id="certBtn" class="btn-cert" onclick="claimCert()">🎓 Download Certificate (90% Required)</button>
+        <button class="btn-reset" onclick="resetDemo()">↺ Reset</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <strong>Server API Verification Logs:</strong>
+      <div id="logs" class="log"><div class="info">[READY] Authenticated as student@learnloop.io (JWT verified).</div></div>
+    </div>
+
+    <p style="font-size: 0.85rem; color: #94a3b8;">
+      Source Code &amp; Automated Tests: <a href="https://github.com">https://github.com</a>
+    </p>
+  </div>
+
+  <script>
+    const durationSec = 30;
+    let watchedSec = 0;
+    let maxReachedSec = 0;
+    let isCompleted = false;
+
+    function addLog(msg, cls) {
+      const el = document.getElementById('logs');
+      el.innerHTML += `<div class="${cls}">${msg}</div>`;
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function updateUI() {
+      const pct = Math.round((watchedSec / durationSec) * 100);
+      document.getElementById('watched').textContent = watchedSec;
+      document.getElementById('pct').textContent = pct;
+      document.getElementById('bar').style.width = pct + '%';
+      document.getElementById('status').textContent = isCompleted ? 'Completed (≥ 90%)' : 'In Progress';
+      const btn = document.getElementById('certBtn');
+      if (isCompleted) btn.classList.add('unlocked');
+      else btn.classList.remove('unlocked');
+    }
+
+    function sendHeartbeat(step) {
+      const nextPos = Math.min(durationSec, maxReachedSec + step);
+      const delta = nextPos - maxReachedSec;
+      if (delta > 0) {
+        watchedSec = Math.min(durationSec, watchedSec + delta);
+        maxReachedSec = nextPos;
+      }
+      if (watchedSec >= durationSec * 0.9) isCompleted = true;
+      updateUI();
+      addLog(`[200 OK] POST /progress { positionSec: ${nextPos}, durationSec: 30 } -> watchedSec=${watchedSec}s, isCompleted=${isCompleted}`, 'ok');
+    }
+
+    function attemptSkip() {
+      const target = 29;
+      const delta = target - maxReachedSec;
+      if (delta > 15) {
+        addLog(`[422 BLOCKED] POST /progress { positionSec: 29 } -> Skip cheat detected (delta ${delta}s > 15s window). Progress unchanged.`, 'err');
+      } else {
+        sendHeartbeat(delta);
+      }
+    }
+
+    function attemptReplay() {
+      const target = Math.min(8, maxReachedSec);
+      addLog(`[200 OK] POST /progress { positionSec: ${target} } -> Replay segment ignored; watchedSec remains ${watchedSec}s.`, 'info');
+    }
+
+    function claimCert() {
+      if (!isCompleted) {
+        addLog(`[403 FORBIDDEN] GET /certificate-eligibility -> Blocked: requires ≥ 90% verified watch time.`, 'err');
+      } else {
+        addLog(`[200 OK] GET /certificate-eligibility -> Verified (${watchedSec}s / 30s). Certificate unlocked!`, 'ok');
+        alert('Verified! Lesson completed at ' + Math.round((watchedSec/durationSec)*100) + '% server-verified watch time.');
+      }
+    }
+
+    function resetDemo() {
+      watchedSec = 0; maxReachedSec = 0; isCompleted = false;
+      updateUI();
+      document.getElementById('logs').innerHTML = '<div class="info">[RESET] Session reset to 0s.</div>';
+    }
+  </script>
+</body>
+</html>
