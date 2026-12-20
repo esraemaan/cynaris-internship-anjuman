@@ -9,6 +9,19 @@ const JWT_SECRET = process.env.JWT_SECRET || 'learnloop_dev_secret_key';
 const users = new Map();
 const revokedTokens = new Set();
 const progressStore = new Map();
+const quizStore = new Map([
+  [
+    'quiz-101',
+    {
+      id: 'quiz-101',
+      lessonId: 'vid-101',
+      nextLessonId: 'vid-102',
+      passingScorePct: 60,
+      answerKey: ['B', 'A', 'C', 'D', 'B'],
+    },
+  ],
+]);
+const quizAttemptsStore = new Map();
 
 function authenticate(req, res, next) {
   const authHeader = req.headers.authorization || '';
@@ -64,7 +77,7 @@ app.post('/api/v1/auth/logout', authenticate, (req, res) => {
   res.json({ message: 'Logged out successfully' });
 });
 
-// Hardened server-side anti-skip heartbeat endpoint
+// Week 3-4: Hardened server-side anti-skip heartbeat endpoint
 app.post('/api/v1/lessons/:lessonId/progress', authenticate, (req, res) => {
   if (req.user.role !== 'student') {
     return res.status(403).json({ error: 'Only enrolled students can record lesson progress' });
@@ -93,7 +106,6 @@ app.post('/api/v1/lessons/:lessonId/progress', authenticate, (req, res) => {
     updatedAt: null,
   };
 
-  // Reject forward scrubbing beyond allowed 15-second heartbeat window
   const forwardJump = positionSec - current.maxReachedSec;
   if (forwardJump > 15) {
     return res.status(422).json({
@@ -102,7 +114,6 @@ app.post('/api/v1/lessons/:lessonId/progress', authenticate, (req, res) => {
     });
   }
 
-  // Only credit net-new forward watch time (prevents re-watching 0-10s repeatedly to fake 100%)
   if (forwardJump > 0) {
     current.watchedSec = Math.min(durationSec, current.watchedSec + forwardJump);
     current.maxReachedSec = positionSec;
@@ -117,7 +128,6 @@ app.post('/api/v1/lessons/:lessonId/progress', authenticate, (req, res) => {
   res.json({ lessonId, ...current });
 });
 
-// Server-enforced completion gate before PDF certificate issuance
 app.get('/api/v1/lessons/:lessonId/certificate-eligibility', authenticate, (req, res) => {
   const key = `${req.user.sub}:${req.params.lessonId}`;
   const progress = progressStore.get(key);
@@ -135,5 +145,78 @@ app.get('/api/v1/lessons/:lessonId/certificate-eligibility', authenticate, (req,
   });
 });
 
-module.exports = app;
+// Week 5: Server-graded quiz submission endpoint
+app.post('/api/v1/quizzes/:quizId/submit', authenticate, (req, res) => {
+  if (req.user.role !== 'student') {
+    return res.status(403).json({ error: 'Only students can submit quiz attempts' });
+  }
 
+  const quiz = quizStore.get(req.params.quizId);
+  if (!quiz) {
+    return res.status(404).json({ error: 'Quiz not found' });
+  }
+
+  const { answers } = req.body;
+  if (!Array.isArray(answers) || answers.length !== quiz.answerKey.length) {
+    return res.status(400).json({ error: `Expected ${quiz.answerKey.length} answers` });
+  }
+
+  let correctCount = 0;
+  quiz.answerKey.forEach((expected, idx) => {
+    if (String(answers[idx]).toUpperCase() === expected) {
+      correctCount += 1;
+    }
+  });
+
+  const scorePct = Math.round((correctCount / quiz.answerKey.length) * 100);
+  const passed = scorePct >= quiz.passingScorePct;
+
+  const attemptKey = `${req.user.sub}:${quiz.lessonId}`;
+  const prev = quizAttemptsStore.get(attemptKey);
+  const bestScorePct = prev ? Math.max(prev.bestScorePct, scorePct) : scorePct;
+  const everPassed = prev ? prev.passed || passed : passed;
+
+  const record = {
+    quizId: quiz.id,
+    lessonId: quiz.lessonId,
+    scorePct,
+    bestScorePct,
+    passingScorePct: quiz.passingScorePct,
+    passed,
+    nextLessonUnlocked: everPassed,
+    nextLessonId: quiz.nextLessonId,
+  };
+  quizAttemptsStore.set(attemptKey, { bestScorePct, passed: everPassed });
+
+  res.status(201).json(record);
+});
+
+// Week 5: Lesson advancement gate (blocks next lesson when quiz score < 60%)
+app.get('/api/v1/lessons/:lessonId/access', authenticate, (req, res) => {
+  const { lessonId } = req.params;
+  if (lessonId === 'vid-101') {
+    return res.json({ lessonId, unlocked: true });
+  }
+
+  if (lessonId === 'vid-102') {
+    const attempt = quizAttemptsStore.get(`${req.user.sub}:vid-101`);
+    if (!attempt || !attempt.passed) {
+      return res.status(403).json({
+        lessonId,
+        unlocked: false,
+        requiredScorePct: 60,
+        currentBestScorePct: attempt ? attempt.bestScorePct : 0,
+        error: 'Advancement blocked: score at least 60% on Lesson 1 quiz to unlock Lesson 2',
+      });
+    }
+    return res.json({
+      lessonId,
+      unlocked: true,
+      verifiedQuizScorePct: attempt.bestScorePct,
+    });
+  }
+
+  return res.status(404).json({ error: 'Lesson not found' });
+});
+
+module.exports = app;
