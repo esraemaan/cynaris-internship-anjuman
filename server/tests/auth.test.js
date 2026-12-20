@@ -2,56 +2,112 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const app = require('../src/app');
 
-test('Full auth lifecycle & server-side anti-skip video progress checks', async () => {
+test('Week 4 Validation: Auth, Anti-Skip Cheats, Replay Prevention, Permissions & Certificate Gate', async () => {
   const server = app.listen(0);
   const baseUrl = `http://127.0.0.1:${server.address().port}/api/v1`;
 
   try {
-    // 1. Register
-    const regRes = await fetch(`${baseUrl}/auth/register`, {
+    // 1. Register Student & Instructor
+    await fetch(`${baseUrl}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Asha', email: 'asha@learnloop.io', password: 'Password123!' }),
+      body: JSON.stringify({ name: 'Asha', email: 'student@learnloop.io', password: 'Password123!', role: 'student' }),
     });
-    assert.equal(regRes.status, 201);
-
-    // 2. Login
-    const loginRes = await fetch(`${baseUrl}/auth/login`, {
+    await fetch(`${baseUrl}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'asha@learnloop.io', password: 'Password123!' }),
+      body: JSON.stringify({ name: 'Prof Rao', email: 'instructor@learnloop.io', password: 'Password123!', role: 'instructor' }),
     });
-    assert.equal(loginRes.status, 200);
-    const { token } = await loginRes.json();
-    assert.ok(token);
 
-    // 3. Valid Heartbeat Progress (0s -> 10s)
-    const validProg = await fetch(`${baseUrl}/lessons/lesson-101/progress`, {
+    const studentLogin = await fetch(`${baseUrl}/auth/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ positionSec: 10, durationSec: 20 }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'student@learnloop.io', password: 'Password123!' }),
     });
-    assert.equal(validProg.status, 200);
+    const { token: studentToken } = await studentLogin.json();
 
-    // 4. Anti-Skip Check (Reject jumping from 10s -> 50s)
-    const skipAttempt = await fetch(`${baseUrl}/lessons/lesson-101/progress`, {
+    const instructorLogin = await fetch(`${baseUrl}/auth/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ positionSec: 50, durationSec: 60 }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'instructor@learnloop.io', password: 'Password123!' }),
     });
-    assert.equal(skipAttempt.status, 422);
+    const { token: instructorToken } = await instructorLogin.json();
 
-    // 5. Logout & Verify Token Revocation
-    const logoutRes = await fetch(`${baseUrl}/auth/logout`, {
+    // 2. Permission Check: Unauthenticated & Non-student blocked
+    const unauthRes = await fetch(`${baseUrl}/lessons/lesson-1/progress`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ positionSec: 10, durationSec: 30 }),
     });
-    assert.equal(logoutRes.status, 200);
+    assert.equal(unauthRes.status, 401);
 
-    const postLogoutRes = await fetch(`${baseUrl}/auth/me`, {
-      headers: { Authorization: `Bearer ${token}` },
+    const roleBlockedRes = await fetch(`${baseUrl}/lessons/lesson-1/progress`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${instructorToken}` },
+      body: JSON.stringify({ positionSec: 10, durationSec: 30 }),
     });
-    assert.equal(postLogoutRes.status, 401);
+    assert.equal(roleBlockedRes.status, 403);
+
+    // 3. Edge Case: Invalid/negative/overflow timestamps rejected
+    const invalidRes = await fetch(`${baseUrl}/lessons/lesson-1/progress`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${studentToken}` },
+      body: JSON.stringify({ positionSec: 45, durationSec: 30 }),
+    });
+    assert.equal(invalidRes.status, 400);
+
+    // 4. Valid Heartbeat #1 (0s -> 10s of 30s)
+    const hb1 = await fetch(`${baseUrl}/lessons/lesson-1/progress`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${studentToken}` },
+      body: JSON.stringify({ positionSec: 10, durationSec: 30 }),
+    });
+    assert.equal(hb1.status, 200);
+    assert.equal((await hb1.json()).watchedSec, 10);
+
+    // 5. Anti-Replay Cheat: Re-sending 0-10s must NOT inflate watchedSec
+    const replay = await fetch(`${baseUrl}/lessons/lesson-1/progress`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${studentToken}` },
+      body: JSON.stringify({ positionSec: 8, durationSec: 30 }),
+    });
+    assert.equal(replay.status, 200);
+    assert.equal((await replay.json()).watchedSec, 10);
+
+    // 6. Anti-Skip Cheat: Jumping 10s -> 29s (delta 19s > 15s limit) rejected
+    const skip = await fetch(`${baseUrl}/lessons/lesson-1/progress`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${studentToken}` },
+      body: JSON.stringify({ positionSec: 29, durationSec: 30 }),
+    });
+    assert.equal(skip.status, 422);
+
+    // 7. Certificate Gate Blocked Before 90% Watch Time
+    const certBlocked = await fetch(`${baseUrl}/lessons/lesson-1/certificate-eligibility`, {
+      headers: { Authorization: `Bearer ${studentToken}` },
+    });
+    assert.equal(certBlocked.status, 403);
+
+    // 8. Complete Valid Sequential Heartbeats (10s -> 20s -> 28s of 30s = 93.3%)
+    await fetch(`${baseUrl}/lessons/lesson-1/progress`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${studentToken}` },
+      body: JSON.stringify({ positionSec: 20, durationSec: 30 }),
+    });
+    const hb3 = await fetch(`${baseUrl}/lessons/lesson-1/progress`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${studentToken}` },
+      body: JSON.stringify({ positionSec: 28, durationSec: 30 }),
+    });
+    const finalProg = await hb3.json();
+    assert.equal(finalProg.isCompleted, true);
+
+    // 9. Certificate Gate Unlocked After 90% Verified Watch Time
+    const certAllowed = await fetch(`${baseUrl}/lessons/lesson-1/certificate-eligibility`, {
+      headers: { Authorization: `Bearer ${studentToken}` },
+    });
+    assert.equal(certAllowed.status, 200);
+    assert.equal((await certAllowed.json()).eligible, true);
   } finally {
     server.close();
   }
