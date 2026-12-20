@@ -1,0 +1,39 @@
+name: LearnLoop CI Pipeline
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test-backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: learnloop_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Run Database Migrations
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d learnloop_test -f server/migrations/001_init_schema.sql
+      - name: Install Dependencies & Run Tests
+        working-directory: ./server
+        run: |
+          npm install
+          npm test
